@@ -157,10 +157,11 @@ the key and password outside Git: future releases must use the same signing key.
 On startup, the Android app checks the configured HTTPS server for an update,
 downloads a newer APK, and verifies its version, package name and signing
 certificate. Enable **Allow from this source** for Label App when prompted,
-then confirm the installation in Android. If your current app uses the old
-debug signature, note your app settings before uninstalling it and installing
-the first production-signed APK. Uninstalling clears local settings but not
-products stored on the server.
+then confirm the installation in Android. The Android package to register in
+Android Developer Console is `ru.miveralta.labelapp`. Android treats the old
+`com.labelapp` package as a separate app: download and install the new APK
+manually and re-enter your local settings. Once the new app works, you can
+uninstall the old one without deleting products stored on the server.
 
 ## Running Tests
 
