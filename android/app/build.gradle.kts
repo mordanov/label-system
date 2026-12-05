@@ -4,6 +4,9 @@ plugins {
 
 }
 
+val releaseStoreFile = providers.environmentVariable("ANDROID_KEYSTORE_FILE")
+val releaseStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD")
+
 android {
     namespace = "com.labelapp"
     compileSdk = 34
@@ -14,6 +17,19 @@ android {
         targetSdk = 34
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION_CODE") ?: "dev"
+    }
+
+    if (releaseStoreFile.isPresent && releaseStorePassword.isPresent) {
+        signingConfigs {
+            create("production") {
+                storeFile = file(releaseStoreFile.get())
+                storeType = "PKCS12"
+                storePassword = releaseStorePassword.get()
+                keyAlias = "label-app"
+                keyPassword = releaseStorePassword.get()
+            }
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("production")
     }
 
     buildFeatures { compose = true; buildConfig = true }
@@ -38,4 +54,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

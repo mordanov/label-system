@@ -56,3 +56,9 @@ frontend/node_modules/
 
 # Runtime PID files
 *.pid
+
+# Android signing keys and local Gradle cache
+*.jks
+*.keystore
+*.p12
+/android/.gradle/

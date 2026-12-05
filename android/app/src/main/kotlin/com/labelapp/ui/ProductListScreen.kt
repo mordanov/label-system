@@ -17,13 +17,15 @@ import androidx.compose.foundation.layout.widthIn
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProductListScreen(vm: AppViewModel, onSettings: () -> Unit, onAdd: () -> Unit) {
+fun ProductListScreen(vm: AppViewModel, onSettings: () -> Unit, onAdd: () -> Unit, onUpdate: () -> Unit) {
     val products by vm.products.collectAsState()
     val query by vm.query.collectAsState()
     val printState by vm.printState.collectAsState()
     val loadError by vm.loadError.collectAsState()
     val updateAvailable by vm.updateAvailable.collectAsState()
     val downloading by vm.downloading.collectAsState()
+    val preparedUpdate by vm.preparedUpdate.collectAsState()
+    val updateError by vm.updateError.collectAsState()
     val iconCache by vm.iconCache.collectAsState()
 
     LaunchedEffect(printState) {
@@ -60,11 +62,17 @@ fun ProductListScreen(vm: AppViewModel, onSettings: () -> Unit, onAdd: () -> Uni
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Доступна новая версия", modifier = Modifier.weight(1f))
+                    Text(updateError ?: "Доступна новая версия", modifier = Modifier.weight(1f))
                     Button(
-                        onClick = { vm.downloadAndInstall() },
+                        onClick = onUpdate,
                         enabled = !downloading,
-                    ) { Text(if (downloading) "Загрузка…" else "Обновить") }
+                    ) {
+                        Text(when {
+                            downloading -> "Загрузка…"
+                            preparedUpdate != null -> "Установить"
+                            else -> "Обновить"
+                        })
+                    }
                 }
             }
 
