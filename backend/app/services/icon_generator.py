@@ -35,8 +35,8 @@ def _postprocess(png_bytes: bytes) -> bytes:
     return buf.getvalue()
 
 
-def generate(dish_name: str, api_key: str, model: str) -> bytes:
-    from openai import OpenAI  # lazy: keeps import fast without network/key in tests
+def generate(dish_name: str, api_key: str, extra_model: str = "") -> bytes:
+    from openai import APIStatusError, OpenAI
 
     client = OpenAI(api_key=api_key)
     prompt = (
@@ -45,12 +45,21 @@ def generate(dish_name: str, api_key: str, model: str) -> bytes:
         "Bold thick outlines, high contrast, flat clipart style. "
         "No text, no shadows, no gradients, no background patterns."
     )
-    response = client.images.generate(
-        model=model,
-        prompt=prompt,
-        n=1,
-        size="1024x1024",
-    )
+    models = list(dict.fromkeys(filter(None, (
+        "gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.6-flare", extra_model,
+    ))))
+    for index, model in enumerate(models):
+        try:
+            response = client.images.generate(model=model, prompt=prompt, n=1, size="1024x1024")
+            break
+        except APIStatusError as exc:
+            unavailable = (
+                exc.status_code == 404
+                or (exc.status_code in {400, 403} and exc.param == "model")
+                or exc.code in {"model_not_found", "model_not_available", "model_not_supported", "unsupported_model"}
+            )
+            if not unavailable or index == len(models) - 1:
+                raise
     item = response.data[0]
     if item.b64_json:
         raw = base64.b64decode(item.b64_json)

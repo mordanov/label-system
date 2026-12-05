@@ -10,10 +10,12 @@ permissions:
   contents: write  # needed for creating releases
 
 env:
-  APK_PATH: android/app/build/outputs/apk/debug/app-debug.apk
+  APK_PATH: android/app/build/outputs/apk/release/app-release.apk
+  VERSION_CODE: ${{ github.run_number }}
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +29,23 @@ jobs:
         with:
           gradle-version: '8.4'
 
-      - name: Build debug APK
-        working-directory: android
+      - name: Build and verify signed release APK
         env:
-          VERSION_CODE: ${{ github.run_number }}
-        run: gradle assembleDebug
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_B64" && test -n "$ANDROID_KEYSTORE_PASSWORD" || {
+            echo "::error::Android release signing secrets are not configured"
+            exit 1
+          }
+          umask 077
+          export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/label-app.p12"
+          trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$ANDROID_KEYSTORE_FILE"
+          gradle -p android :app:testReleaseUnitTest :app:assembleRelease
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK_PATH"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK_PATH" |
+            grep -F "package: name='com.labelapp' versionCode='$VERSION_CODE'"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -52,14 +66,29 @@ jobs:
           echo "$SSH_KEY" > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
           ssh "$VPS_USER@$VPS_HOST" "mkdir -p $DEPLOY_DIR/apk"
-          scp "$APK_PATH" "$VPS_USER@$VPS_HOST:$DEPLOY_DIR/apk/label-app.apk"
-          echo '{"version_code":${{ github.run_number }}}' > version.json
-          scp version.json "$VPS_USER@$VPS_HOST:$DEPLOY_DIR/apk/version.json"
-          ssh "$VPS_USER@$VPS_HOST" "
-            docker exec web-folders-label-system-backend-1 mkdir -p /app/apk 2>/dev/null || true
-            docker cp $DEPLOY_DIR/apk/label-app.apk web-folders-label-system-backend-1:/app/apk/label-app.apk 2>/dev/null || true
-            docker cp $DEPLOY_DIR/apk/version.json web-folders-label-system-backend-1:/app/apk/version.json 2>/dev/null || true
-          "
+          scp "$APK_PATH" "$VPS_USER@$VPS_HOST:$DEPLOY_DIR/apk/label-app-$VERSION_CODE.apk.next"
+          ssh "$VPS_USER@$VPS_HOST" "bash -s -- '$DEPLOY_DIR' '$VERSION_CODE'" <<'REMOTE'
+          set -eu
+          cd "$1/apk"
+          version=$2
+          staged="label-app-$version.apk.next"
+          exec 9> .publish.lock
+          flock 9
+          current=$(sed -n 's/.*"version_code"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' version.json 2>/dev/null || true)
+          if [ "${current:-0}" -gt "$version" ]; then
+            rm -f "$staged"
+            exit 0
+          fi
+          printf '{"version_code":%s}\n' "$version" > version.json.next
+          mv "$staged" label-app.apk
+          mv version.json.next version.json
+          container=web-folders-label-system-backend-1
+          docker exec "$container" mkdir -p /app/apk
+          docker cp label-app.apk "$container:/app/apk/label-app.apk.next"
+          docker cp version.json "$container:/app/apk/version.json.next"
+          docker exec "$container" mv /app/apk/label-app.apk.next /app/apk/label-app.apk
+          docker exec "$container" mv /app/apk/version.json.next /app/apk/version.json
+          REMOTE
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')

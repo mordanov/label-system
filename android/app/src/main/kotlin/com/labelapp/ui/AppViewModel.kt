@@ -1,11 +1,9 @@
 package com.labelapp.ui
 
 import android.app.Application
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.labelapp.BuildConfig
@@ -14,7 +12,10 @@ import com.labelapp.ble.ScannedDevice
 import com.labelapp.data.Prefs
 import com.labelapp.data.Product
 import com.labelapp.label.LabelRenderer
+import com.labelapp.update.verifyUpdate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -64,6 +65,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _downloading = MutableStateFlow(false)
     val downloading: StateFlow<Boolean> = _downloading
+    private val _preparedUpdate = MutableStateFlow<File?>(null)
+    val preparedUpdate: StateFlow<File?> = _preparedUpdate
+    private val _updateError = MutableStateFlow<String?>(null)
+    val updateError: StateFlow<String?> = _updateError
+    private var updateJob: Job? = null
 
     private val _iconCache = MutableStateFlow<Map<String, Bitmap?>>(emptyMap())
     val iconCache: StateFlow<Map<String, Bitmap?>> = _iconCache
@@ -129,7 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _generatingIcon.value = true
         try {
             val body = JSONObject().put("dish_name", name).toString()
-            val conn = openApi("/api/icons/generate", "POST", body)
+            val conn = openApi("/api/icons/generate", "POST", body, readTimeoutMs = 90_000)
             if (conn.responseCode != 200) return@launch
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
             val filename = json.getString("filename")
@@ -146,18 +152,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearGeneratedIcon() { _generatedIconFilename.value = null }
 
-    fun addAndPrint(name: String, iconFilename: String, copies: Int = 1) = viewModelScope.launch(Dispatchers.IO) {
+    fun addAndPrint(
+        name: String, iconFilename: String, quantity: Int, calories: Int?, protein: Int?,
+    ) = viewModelScope.launch(Dispatchers.IO) {
         _printState.value = PrintState.Printing
         try {
-            val body = JSONObject().apply {
+            val item = JSONObject().apply {
                 put("name", name)
                 put("icon_filename", iconFilename)
-            }.toString()
-            val conn = openApi("/api/products", "POST", body)
-            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-            val product = parseProduct(JSONObject(conn.inputStream.bufferedReader().readText()))
-            _allProducts.value = listOf(product) + _allProducts.value
-            repeat(copies) { doPrint(product) }
+                put("calories", calories)
+                put("protein", protein)
+            }
+            val items = JSONArray()
+            repeat(quantity) { items.put(item) }
+            val body = JSONObject().put("items", items).toString()
+            val conn = openApi("/api/products/bulk?print_labels=false", "POST", body)
+            val products = try {
+                if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+                val response = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                (0 until response.length()).map { parseProduct(response.getJSONObject(it)) }
+            } finally {
+                conn.disconnect()
+            }
+            _allProducts.update { products.asReversed() + it }
+            var printError: PrintState.Error? = null
+            for (product in products) {
+                doPrint(product)
+                printError = printError ?: (_printState.value as? PrintState.Error)
+            }
+            if (printError != null) _printState.value = printError
         } catch (e: Exception) {
             _printState.value = PrintState.Error(e.message ?: "Ошибка создания")
         }
@@ -192,38 +215,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearPrintState() { _printState.value = PrintState.Idle }
     fun clearLoadError() { _loadError.value = null }
 
-    private fun checkForUpdate() = viewModelScope.launch(Dispatchers.IO) {
-        try {
-            val conn = openApi("/download/apk/info", "GET")
-            if (conn.responseCode != 200) return@launch
-            val serverCode = JSONObject(conn.inputStream.bufferedReader().readText()).optInt("version_code", 0)
-            if (serverCode > BuildConfig.VERSION_CODE) _updateAvailable.value = true
-        } catch (_: Exception) {}
-    }
-
-    fun downloadAndInstall() = viewModelScope.launch(Dispatchers.IO) {
-        _downloading.value = true
-        try {
-            val conn = URL("${prefs.serverUrl.trimEnd('/')}/download/apk").openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Authorization",
-                "Basic ${Base64.encodeToString("${prefs.syncUsername}:${prefs.syncPassword}".toByteArray(), Base64.NO_WRAP)}")
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 120_000
-            if (conn.responseCode != 200) return@launch
-            val apkFile = File(ctx.cacheDir, "updates/label-app.apk").also { it.parentFile?.mkdirs() }
-            conn.inputStream.use { input -> apkFile.outputStream().use { input.copyTo(it) } }
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.provider", apkFile)
-            ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            })
-            _updateAvailable.value = false
-        } catch (_: Exception) {
-        } finally {
-            _downloading.value = false
+    fun checkForUpdate() {
+        if (updateJob?.isActive == true || _preparedUpdate.value != null) return
+        updateJob = viewModelScope.launch(Dispatchers.IO) {
+            var apk: File? = null
+            try {
+                val server = prefs.serverUrl.trimEnd('/')
+                if (!URL(server).protocol.equals("https", ignoreCase = true)) return@launch
+                _updateError.value = null
+                val metadata = getUpdateFile(server, "/api/download/apk/info") { stream ->
+                    JSONObject(stream.bufferedReader().readText())
+                }
+                val version = metadata.optLong("version_code", 0)
+                _updateAvailable.value = metadata.optBoolean("available") && version > BuildConfig.VERSION_CODE
+                if (!_updateAvailable.value) return@launch
+                _downloading.value = true
+                val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+                val downloaded = File(dir, "label-app.apk")
+                apk = downloaded
+                getUpdateFile(server, "/api/download/apk") { input ->
+                    downloaded.outputStream().use { input.copyTo(it) }
+                }
+                verifyUpdate(ctx, downloaded, version)
+                _preparedUpdate.value = downloaded
+            } catch (e: CancellationException) {
+                apk?.delete()
+                throw e
+            } catch (e: Exception) {
+                apk?.delete()
+                if (_updateAvailable.value) _updateError.value = e.message ?: "Не удалось загрузить обновление"
+            } finally {
+                _downloading.value = false
+            }
         }
     }
+
+    private fun <T> getUpdateFile(server: String, path: String, read: (java.io.InputStream) -> T): T {
+        val conn = openApi(path, "GET", readTimeoutMs = 120_000, server = server, followRedirects = false)
+        try {
+            check(conn.responseCode == 200) { "Ошибка загрузки обновления: HTTP ${conn.responseCode}" }
+            return conn.inputStream.use(read)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun takePreparedUpdate(): File? = _preparedUpdate.getAndUpdate { null }
+
+    fun showUpdateError(message: String) { _updateError.value = message }
 
     private suspend fun doPrint(product: Product) {
         val address = prefs.bleAddress ?: run {
@@ -246,9 +285,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ponytail: tries token first, falls back to Basic so old installs keep working
-    private fun openApi(path: String, method: String, body: String? = null): HttpURLConnection {
-        val conn = URL("${prefs.serverUrl.trimEnd('/')}$path").openConnection() as HttpURLConnection
+    private fun openApi(
+        path: String, method: String, body: String? = null, readTimeoutMs: Int = 15_000,
+        server: String = prefs.serverUrl.trimEnd('/'), followRedirects: Boolean = true,
+    ): HttpURLConnection {
+        val conn = URL("$server$path").openConnection() as HttpURLConnection
         conn.requestMethod = method
+        conn.instanceFollowRedirects = followRedirects
         val token = prefs.authToken
         if (token != null) {
             conn.setRequestProperty("Authorization", "Bearer $token")
@@ -257,7 +300,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "Basic ${Base64.encodeToString("${prefs.syncUsername}:${prefs.syncPassword}".toByteArray(), Base64.NO_WRAP)}")
         }
         conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
+        conn.readTimeout = readTimeoutMs
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
@@ -276,7 +319,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 put("username", prefs.syncUsername)
                 put("password", prefs.syncPassword)
             }.toString()
-            val conn = URL("${prefs.serverUrl.trimEnd('/')}/auth/token").openConnection() as HttpURLConnection
+            val conn = URL("${prefs.serverUrl.trimEnd('/')}/api/auth/token").openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
@@ -291,6 +334,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.authToken = json.getString("token")
             _tokenState.value = "OK"
             loadProducts()
+            checkForUpdate()
         } catch (e: Exception) {
             _tokenState.value = "Ошибка: ${e.message}"
         }
@@ -313,5 +357,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         isDeleted = obj.optBoolean("is_deleted", false),
         deletedAt = obj.optString("deleted_at", "").takeIf { it.isNotEmpty() },
         deletedBy = obj.optString("deleted_by", "").takeIf { it.isNotEmpty() },
+        calories = if (obj.isNull("calories")) null else obj.getInt("calories"),
+        protein = if (obj.isNull("protein")) null else obj.getInt("protein"),
     )
 }

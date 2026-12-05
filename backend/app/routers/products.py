@@ -19,6 +19,26 @@ router = APIRouter(prefix="/products", tags=["products"])
 ICONS_DIR = Path(__file__).parent.parent.parent / "assets" / "icons"
 
 
+async def _product_response(product: Product, print_labels: bool = True) -> ProductResponse:
+    resp = ProductResponse.model_validate(product)
+    if print_labels and settings.print_enabled:
+        icon_bytes = None
+        if product.icon_filename:
+            icon_path = (ICONS_DIR / product.icon_filename).resolve()
+            if icon_path.is_relative_to(ICONS_DIR.resolve()) and icon_path.exists():
+                icon_bytes = icon_path.read_bytes()
+        resp.print_warning = not await send_to_printer(
+            inventory_number=product.inventory_number,
+            name=product.name,
+            created_at=product.created_at.strftime("%Y-%m-%d"),
+            icon_filename=product.icon_filename,
+            icon_bytes=icon_bytes,
+            calories=product.calories,
+            protein=product.protein,
+        )
+    return resp
+
+
 @router.post("", response_model=ProductResponse)
 async def create_product(
     body: ProductCreate,
@@ -29,7 +49,7 @@ async def create_product(
         try:
             async with db.begin():
                 inv = await next_inventory_number(db)
-                product = Product(name=body.name, icon_filename=body.icon_filename, units=body.units, inventory_number=inv)
+                product = Product(**body.model_dump(), inventory_number=inv)
                 db.add(product)
             await db.refresh(product)
             break
@@ -38,50 +58,31 @@ async def create_product(
                 raise
             await db.rollback()
 
-    if settings.print_enabled:
-        icon_bytes = None
-        if product.icon_filename:
-            icon_path = (ICONS_DIR / product.icon_filename).resolve()
-            if icon_path.is_relative_to(ICONS_DIR.resolve()):
-                icon_bytes = icon_path.read_bytes() if icon_path.exists() else None
-        print_ok = await send_to_printer(
-            inventory_number=product.inventory_number,
-            name=product.name,
-            created_at=product.created_at.strftime("%Y-%m-%d"),
-            icon_filename=product.icon_filename,
-            icon_bytes=icon_bytes,
-        )
-    else:
-        print_ok = True
-
-    resp = ProductResponse.model_validate(product)
-    resp.print_warning = not print_ok
-    return resp
+    return await _product_response(product)
 
 
 @router.post("/bulk", response_model=list[ProductResponse])
 async def create_products_bulk(
     body: ProductBulkCreate,
+    print_labels: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: str = Depends(get_current_user),
 ):
-    created = []
-    for item in body.items:
-        for attempt in range(2):
-            try:
-                async with db.begin():
+    for attempt in range(2):
+        created = []
+        try:
+            async with db.begin():
+                for item in body.items:
                     inv = await next_inventory_number(db)
-                    product = Product(name=item.name, icon_filename=item.icon_filename, units=item.units, inventory_number=inv)
+                    product = Product(**item.model_dump(), inventory_number=inv)
                     db.add(product)
-                    await db.flush()
-                    await db.refresh(product)
-                created.append(product)
-                break
-            except IntegrityError:
-                if attempt == 1:
-                    raise
-                await db.rollback()
-    return [ProductResponse.model_validate(p) for p in created]
+                    created.append(product)
+            break
+        except IntegrityError:
+            if attempt == 1:
+                raise
+            await db.rollback()
+    return [await _product_response(product, print_labels) for product in created]
 
 
 @router.get("/names")
@@ -121,25 +122,7 @@ async def reprint_product(
     if not product or product.is_deleted:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    if settings.print_enabled:
-        icon_bytes = None
-        if product.icon_filename:
-            icon_path = (ICONS_DIR / product.icon_filename).resolve()
-            if icon_path.is_relative_to(ICONS_DIR.resolve()):
-                icon_bytes = icon_path.read_bytes() if icon_path.exists() else None
-        print_ok = await send_to_printer(
-            inventory_number=product.inventory_number,
-            name=product.name,
-            created_at=product.created_at.strftime("%Y-%m-%d"),
-            icon_filename=product.icon_filename,
-            icon_bytes=icon_bytes,
-        )
-    else:
-        print_ok = True
-
-    resp = ProductResponse.model_validate(product)
-    resp.print_warning = not print_ok
-    return resp
+    return await _product_response(product)
 
 
 @router.post("/{product_id}/icon", response_model=ProductResponse)

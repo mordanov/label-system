@@ -139,6 +139,26 @@ PRINT_ENABLED=true
 PRINTER_BLE_ADDRESS=XX:XX:XX:XX:XX:XX   # filled in automatically on first start
 ```
 
+## Android releases and updates
+
+The **Android APK** workflow builds and publishes a signed APK to the VPS on
+every push to `main` or `v*` tag. Its GitHub Actions run number is the APK
+`versionCode`; a rerun of the same workflow run keeps the same version.
+Download the APK from **Download APK** in the web app.
+
+The workflow requires GitHub Actions secrets `ANDROID_KEYSTORE_B64` (the
+Base64-encoded PKCS#12 file) and `ANDROID_KEYSTORE_PASSWORD`. The key alias is
+`label-app`, with the same password as the store. Keep an encrypted backup of
+the key and password outside Git: future releases must use the same signing key.
+
+On startup, the Android app checks the configured HTTPS server for an update,
+downloads a newer APK, and verifies its version, package name and signing
+certificate. Enable **Allow from this source** for Label App when prompted,
+then confirm the installation in Android. If your current app uses the old
+debug signature, note your app settings before uninstalling it and installing
+the first production-signed APK. Uninstalling clears local settings but not
+products stored on the server.
+
 ## Running Tests
 
 ```bash

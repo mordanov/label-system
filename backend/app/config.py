@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     app_pass_2: str
     print_service_url: str = "http://host.docker.internal:9100"
     openai_api_key: str = ""
-    openai_image_model: str = "gpt-image-1"
+    openai_image_model: str = ""
     print_enabled: bool = True
     remote_backend_url: str = ""  # e.g. https://labels.example.com — when set, proxy DB ops there
 

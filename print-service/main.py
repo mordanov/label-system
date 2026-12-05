@@ -34,8 +34,9 @@ async def print_endpoint(
     inventory_number: str = Form(...),
     name: str = Form(...),
     created_at: str = Form(...),
-    icon_filename: str = Form(...),
-    icon_file: UploadFile = File(...),
+    icon_file: UploadFile | None = File(None),
+    calories: int | None = Form(None),
+    protein: int | None = Form(None),
     icon_x: int = Form(8),
     icon_y: int = Form(8),
     icon_size: int = Form(80),
@@ -50,14 +51,16 @@ async def print_endpoint(
     date_font_size: int = Form(18),
 ):
     import time
-    icon_bytes = await icon_file.read()
+    icon_bytes = await icon_file.read() if icon_file else None
     layout = LabelLayout(
         icon_x=icon_x, icon_y=icon_y, icon_size=icon_size,
         name_x=name_x, name_y=name_y, name_font_size=name_font_size,
         number_x=number_x, number_y=number_y, number_font_size=number_font_size,
         date_x=date_x, date_y=date_y, date_font_size=date_font_size,
     )
-    label_png = render_label(inventory_number, name, created_at, icon_bytes, layout)
+    label_png = render_label(
+        inventory_number, name, created_at, icon_bytes, layout, calories=calories, protein=protein,
+    )
     ble_address = os.environ["PRINTER_BLE_ADDRESS"]
     logger.info("Print request: #%s '%s' date=%s -> %s (%d bytes)",
                 inventory_number, name, created_at, ble_address, len(label_png))

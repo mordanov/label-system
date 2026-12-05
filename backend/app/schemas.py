@@ -1,11 +1,17 @@
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import BaseModel, Field
 from datetime import datetime
 import uuid
+
+NutritionValue = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
 
 class ProductCreate(BaseModel):
     name: str
     icon_filename: str = ""
     units: int | None = None
+    calories: NutritionValue | None = None
+    protein: NutritionValue | None = None
 
 class ProductBulkCreate(BaseModel):
     items: list[ProductCreate]
@@ -22,6 +28,8 @@ class ProductResponse(BaseModel):
     name: str
     icon_filename: str
     units: int | None
+    calories: NutritionValue | None = None
+    protein: NutritionValue | None = None
     created_at: datetime
     is_deleted: bool
     deleted_at: datetime | None
