@@ -26,6 +26,10 @@ export const messages = {
     add: 'Add',
     addN: 'Add {n}',
     qty: 'Qty',
+    decreaseQty: 'Decrease quantity',
+    increaseQty: 'Increase quantity',
+    calories: 'Calories',
+    protein: 'Protein',
 
     importFromExcel: 'Import Excel',
     importTitle: 'Import from Excel',
@@ -110,6 +114,10 @@ export const messages = {
     add: 'Добавить',
     addN: 'Добавить {n}',
     qty: 'Кол-во',
+    decreaseQty: 'Уменьшить количество',
+    increaseQty: 'Увеличить количество',
+    calories: 'Калорийность',
+    protein: 'Белок',
 
     importFromExcel: 'Импорт Excel',
     importTitle: 'Импорт из Excel',

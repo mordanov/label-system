@@ -9,4 +9,6 @@ data class Product(
     val isDeleted: Boolean = false,
     val deletedAt: String? = null,
     val deletedBy: String? = null,
+    val calories: Int? = null,
+    val protein: Int? = null,
 )

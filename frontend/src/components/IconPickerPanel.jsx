@@ -8,17 +8,20 @@ import { Input } from '@/components/ui/input'
 export default function IconPickerPanel({ value, onChange, productName = '' }) {
   const { t } = useT()
   const [showGen, setShowGen] = useState(false)
-  const [genName, setGenName] = useState(productName)
+  const [genName, setGenName] = useState('')
   const [genBusy, setGenBusy] = useState(false)
   const [genResult, setGenResult] = useState(null)
   const [genError, setGenError] = useState(null)
 
   async function handleGenerate(force = false) {
+    const description = genName.trim() || productName.trim()
+    if (!description) return
+    if (!genName.trim()) setGenName(description)
     setGenBusy(true); setGenError(null); setGenResult(null)
     try {
       const result = await apiFetch('/icons/generate', {
         method: 'POST',
-        body: JSON.stringify({ dish_name: genName || productName, force }),
+        body: JSON.stringify({ dish_name: description, force }),
       })
       setGenResult(result)
     } catch (err) {
@@ -37,7 +40,10 @@ export default function IconPickerPanel({ value, onChange, productName = '' }) {
   return (
     <>
       <IconGallery value={value} onChange={onChange} />
-      <Button type="button" variant="outline" size="sm" onClick={() => setShowGen(v => !v)}>
+      <Button type="button" variant="outline" size="sm" onClick={() => {
+        if (!showGen && !genName.trim()) setGenName(productName.trim())
+        setShowGen(!showGen)
+      }}>
         {showGen ? t('hideGenerator') : t('generateIcon')}
       </Button>
       {showGen && (
@@ -48,7 +54,8 @@ export default function IconPickerPanel({ value, onChange, productName = '' }) {
               onChange={e => setGenName(e.target.value)}
               placeholder={t('describeIcon')}
             />
-            <Button type="button" onClick={() => handleGenerate()} disabled={genBusy} size="sm">
+            <Button type="button" onClick={() => handleGenerate()}
+              disabled={genBusy || !(genName.trim() || productName.trim())} size="sm">
               {genBusy ? t('generating') : t('generate')}
             </Button>
           </div>

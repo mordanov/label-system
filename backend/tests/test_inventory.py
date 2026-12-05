@@ -47,3 +47,21 @@ async def test_zero_pads_to_four_digits():
     db.execute.return_value.scalar_one.return_value = counter
     result = await next_inventory_number(db)
     assert result == "0009"
+def test_bulk_nutrition_round_trips_from_request_to_response():
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    from app.models import Product
+    from app.schemas import ProductBulkCreate, ProductResponse
+
+    request = ProductBulkCreate(items=[
+        {"name": "Milk", "calories": 0, "protein": 12},
+        {"name": "Tea"},
+    ])
+    responses = [
+        ProductResponse.model_validate(Product(
+            **item.model_dump(), id=uuid4(), inventory_number=f"{index:04}",
+            created_at=datetime.now(timezone.utc), is_deleted=False,
+        )).model_dump()
+        for index, item in enumerate(request.items, start=1)
+    ]
+    assert [(row["calories"], row["protein"]) for row in responses] == [(0, 12), (None, None)]

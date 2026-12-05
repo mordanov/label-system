@@ -129,7 +129,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _generatingIcon.value = true
         try {
             val body = JSONObject().put("dish_name", name).toString()
-            val conn = openApi("/api/icons/generate", "POST", body)
+            val conn = openApi("/api/icons/generate", "POST", body, readTimeoutMs = 90_000)
             if (conn.responseCode != 200) return@launch
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
             val filename = json.getString("filename")
@@ -146,18 +146,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearGeneratedIcon() { _generatedIconFilename.value = null }
 
-    fun addAndPrint(name: String, iconFilename: String, copies: Int = 1) = viewModelScope.launch(Dispatchers.IO) {
+    fun addAndPrint(
+        name: String, iconFilename: String, quantity: Int, calories: Int?, protein: Int?,
+    ) = viewModelScope.launch(Dispatchers.IO) {
         _printState.value = PrintState.Printing
         try {
-            val body = JSONObject().apply {
+            val item = JSONObject().apply {
                 put("name", name)
                 put("icon_filename", iconFilename)
-            }.toString()
-            val conn = openApi("/api/products", "POST", body)
-            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-            val product = parseProduct(JSONObject(conn.inputStream.bufferedReader().readText()))
-            _allProducts.value = listOf(product) + _allProducts.value
-            repeat(copies) { doPrint(product) }
+                put("calories", calories)
+                put("protein", protein)
+            }
+            val items = JSONArray()
+            repeat(quantity) { items.put(item) }
+            val body = JSONObject().put("items", items).toString()
+            val conn = openApi("/api/products/bulk?print_labels=false", "POST", body)
+            val products = try {
+                if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+                val response = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                (0 until response.length()).map { parseProduct(response.getJSONObject(it)) }
+            } finally {
+                conn.disconnect()
+            }
+            _allProducts.update { products.asReversed() + it }
+            var printError: PrintState.Error? = null
+            for (product in products) {
+                doPrint(product)
+                printError = printError ?: (_printState.value as? PrintState.Error)
+            }
+            if (printError != null) _printState.value = printError
         } catch (e: Exception) {
             _printState.value = PrintState.Error(e.message ?: "Ошибка создания")
         }
@@ -246,7 +263,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ponytail: tries token first, falls back to Basic so old installs keep working
-    private fun openApi(path: String, method: String, body: String? = null): HttpURLConnection {
+    private fun openApi(
+        path: String, method: String, body: String? = null, readTimeoutMs: Int = 15_000,
+    ): HttpURLConnection {
         val conn = URL("${prefs.serverUrl.trimEnd('/')}$path").openConnection() as HttpURLConnection
         conn.requestMethod = method
         val token = prefs.authToken
@@ -257,7 +276,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "Basic ${Base64.encodeToString("${prefs.syncUsername}:${prefs.syncPassword}".toByteArray(), Base64.NO_WRAP)}")
         }
         conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
+        conn.readTimeout = readTimeoutMs
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
@@ -313,5 +332,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         isDeleted = obj.optBoolean("is_deleted", false),
         deletedAt = obj.optString("deleted_at", "").takeIf { it.isNotEmpty() },
         deletedBy = obj.optString("deleted_by", "").takeIf { it.isNotEmpty() },
+        calories = if (obj.isNull("calories")) null else obj.getInt("calories"),
+        protein = if (obj.isNull("protein")) null else obj.getInt("protein"),
     )
 }

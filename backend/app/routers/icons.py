@@ -7,11 +7,11 @@ from pathlib import Path
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPBasicCredentials
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from ..schemas import IconInfo
-from ..auth import get_current_user, security
+from ..auth import get_current_user
 from ..config import settings
 
 logger = logging.getLogger(__name__)
@@ -51,13 +51,12 @@ class GenerateResponse(BaseModel):
     image_b64: str
 
 
-async def _push_to_remote(filename: str, png_bytes: bytes, credentials: HTTPBasicCredentials) -> None:
+async def _push_to_remote(filename: str, png_bytes: bytes, authorization: str) -> None:
     """Upload generated icon to remote backend so VPS can serve it."""
-    token = base64.b64encode(f"{credentials.username}:{credentials.password}".encode()).decode()
     url = settings.remote_backend_url.rstrip("/") + f"/api/icons/generated/{filename}"
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.put(url, content=png_bytes,
-                                headers={"Authorization": f"Basic {token}",
+                                headers={"Authorization": authorization,
                                          "Content-Type": "image/png"})
     if resp.status_code >= 400:
         raise RuntimeError(f"HTTP {resp.status_code}")
@@ -79,7 +78,7 @@ async def upload_generated_icon(
 @router.post("/generate", response_model=GenerateResponse)
 async def generate_icon(
     body: GenerateRequest,
-    credentials: HTTPBasicCredentials = Depends(security),
+    request: Request,
     _: str = Depends(get_current_user),
 ):
     if not settings.openai_api_key:
@@ -95,7 +94,7 @@ async def generate_icon(
             png_cached = existing.read_bytes()
             if settings.remote_backend_url:
                 try:
-                    await _push_to_remote(existing.name, png_cached, credentials)
+                    await _push_to_remote(existing.name, png_cached, request.headers["Authorization"])
                 except Exception as exc:
                     logger.warning("Failed to sync cached icon to remote backend: %s", exc)
             return GenerateResponse(
@@ -105,10 +104,11 @@ async def generate_icon(
             )
 
     try:
-        png_bytes = generate(
+        png_bytes = await run_in_threadpool(
+            generate,
             dish_name=body.dish_name,
             api_key=settings.openai_api_key,
-            model=settings.openai_image_model,
+            extra_model=settings.openai_image_model,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Image generation failed: {exc}")
@@ -118,7 +118,7 @@ async def generate_icon(
 
     if settings.remote_backend_url:
         try:
-            await _push_to_remote(filename, png_bytes, credentials)
+            await _push_to_remote(filename, png_bytes, request.headers["Authorization"])
         except Exception as exc:
             logger.warning("Failed to sync icon to remote backend: %s", exc)
 

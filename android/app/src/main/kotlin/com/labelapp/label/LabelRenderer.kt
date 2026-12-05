@@ -47,6 +47,20 @@ object LabelRenderer {
         }
         canvas.drawText(product.createdAt, 8f, 170f + 18f, datePaint)
 
+        val nutrition = listOfNotNull(
+            product.calories?.let { "$it ккал" },
+            product.protein?.let { "$it г белка" },
+        ).joinToString(" · ")
+        if (nutrition.isNotEmpty()) {
+            val nutritionPaint = Paint(datePaint).apply {
+                textSize = 16f
+                textAlign = Paint.Align.RIGHT
+            }
+            val width = nutritionPaint.measureText(nutrition)
+            if (width > 230f) nutritionPaint.textSize *= 230f / width
+            canvas.drawText(nutrition, WIDTH - 8f, 185f, nutritionPaint)
+        }
+
         return bitmapToPrinterBytes(bmp)
     }
 

@@ -4,12 +4,10 @@ Proxy router: forwards all product API calls to REMOTE_BACKEND_URL.
 Used when running locally with PRINT_ENABLED=true but no direct DB access.
 After a successful create or reprint, triggers the local print service.
 """
-import base64
 from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from ..auth import get_current_user
 from ..config import settings
@@ -17,35 +15,32 @@ from ..schemas import LabelLayout, ProductResponse
 from ..services.print_client import send_to_printer
 
 router = APIRouter(tags=["proxy"])
-security = HTTPBasic()
 
 ICONS_DIR = Path(__file__).parent.parent.parent / "assets" / "icons"
 
 
-def _auth_header(credentials: HTTPBasicCredentials) -> dict[str, str]:
-    token = base64.b64encode(
-        f"{credentials.username}:{credentials.password}".encode()
-    ).decode()
-    return {"Authorization": f"Basic {token}"}
+def _authorization(request: Request, _: str = Depends(get_current_user)) -> str:
+    return request.headers["Authorization"]
 
 
 async def _forward(
     method: str,
     path: str,
-    credentials: HTTPBasicCredentials,
+    authorization: str,
     json_body=None,
 ) -> dict:
     url = settings.remote_backend_url.rstrip("/") + "/api" + path
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            method, url, json=json_body, headers=_auth_header(credentials)
+            method, url, json=json_body,
+            headers={"Authorization": authorization},
         )
     if resp.status_code >= 400:
         raise HTTPException(status_code=resp.status_code, detail=resp.text)
     return resp.json()
 
 
-async def _get_layout(credentials: HTTPBasicCredentials) -> LabelLayout:
+async def _get_layout(credentials: str) -> LabelLayout:
     try:
         data = await _forward("GET", "/label-settings", credentials)
         return LabelLayout(**data)
@@ -68,14 +63,15 @@ async def _print_product(product: dict, layout: LabelLayout | None = None) -> bo
         icon_filename=icon_filename,
         icon_bytes=icon_bytes,
         layout=layout,
+        calories=product.get("calories"),
+        protein=product.get("protein"),
     )
 
 
 @router.post("/products", response_model=ProductResponse)
 async def create_product(
     body: dict,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     product = await _forward("POST", "/products", credentials, json_body=body)
     if settings.print_enabled:
@@ -87,8 +83,7 @@ async def create_product(
 
 @router.get("/products/names")
 async def proxy_product_names(
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     return await _forward("GET", "/products/names", credentials)
 
@@ -96,11 +91,11 @@ async def proxy_product_names(
 @router.post("/products/bulk")
 async def create_products_bulk(
     body: dict,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    print_labels: bool = True,
+    credentials: str = Depends(_authorization),
 ):
-    products = await _forward("POST", "/products/bulk", credentials, json_body=body)
-    if settings.print_enabled:
+    products = await _forward("POST", "/products/bulk?print_labels=false", credentials, json_body=body)
+    if print_labels and settings.print_enabled:
         layout = await _get_layout(credentials)
         for product in products:
             print_ok = await _print_product(product, layout)
@@ -111,8 +106,7 @@ async def create_products_bulk(
 @router.post("/products/{product_id}/reprint", response_model=ProductResponse)
 async def reprint_product(
     product_id: str,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     product = await _forward("POST", f"/products/{product_id}/reprint", credentials)
     if settings.print_enabled:
@@ -125,8 +119,7 @@ async def reprint_product(
 @router.post("/products/{product_id}/delete")
 async def delete_product(
     product_id: str,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     return await _forward("POST", f"/products/{product_id}/delete", credentials)
 
@@ -135,8 +128,7 @@ async def delete_product(
 async def set_product_icon(
     product_id: str,
     body: dict,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     return await _forward("POST", f"/products/{product_id}/icon", credentials, json_body=body)
 
@@ -145,8 +137,7 @@ async def set_product_icon(
 async def set_product_units(
     product_id: str,
     body: dict,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     return await _forward("POST", f"/products/{product_id}/units", credentials, json_body=body)
 
@@ -155,8 +146,7 @@ async def set_product_units(
 
 @router.get("/label-settings")
 async def proxy_get_label_settings(
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     return await _forward("GET", "/label-settings", credentials)
 
@@ -164,8 +154,7 @@ async def proxy_get_label_settings(
 @router.put("/label-settings")
 async def proxy_put_label_settings(
     body: dict,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     return await _forward("PUT", "/label-settings", credentials, json_body=body)
 
@@ -187,8 +176,7 @@ async def proxy_printer_status(_: str = Depends(get_current_user)):
 @router.get("/products")
 async def list_products(
     request: Request,
-    credentials: HTTPBasicCredentials = Depends(security),
-    _: str = Depends(get_current_user),
+    credentials: str = Depends(_authorization),
 ):
     qs = request.url.query
     path = "/products" + (f"?{qs}" if qs else "")

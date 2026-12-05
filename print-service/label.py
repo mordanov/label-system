@@ -66,6 +66,9 @@ def render_label(
     created_at: str,
     icon_bytes: bytes | None,
     layout: LabelLayout | None = None,
+    *,
+    calories: int | None = None,
+    protein: int | None = None,
 ) -> bytes:
     if layout is None:
         layout = LabelLayout()
@@ -89,6 +92,18 @@ def render_label(
 
     draw.text((layout.number_x, layout.number_y), f"#{inventory_number}", fill="black", font=_font(layout.number_font_size))
     draw.text((layout.date_x, layout.date_y), str(created_at), fill="black", font=_font(layout.date_font_size))
+
+    nutrition = " · ".join(
+        f"{value} {unit}" for value, unit in ((calories, "ккал"), (protein, "г белка"))
+        if value is not None
+    )
+    if nutrition:
+        font_size = 16
+        font = _font(font_size)
+        while font.getlength(nutrition) > 230:
+            font_size -= 1
+            font = _font(font_size)
+        draw.text((LABEL_WIDTH - 8, 170), nutrition, fill="black", font=font, anchor="rt")
 
     out = BytesIO()
     img.convert("1", dither=Image.Dither.FLOYDSTEINBERG).save(out, format="PNG")
