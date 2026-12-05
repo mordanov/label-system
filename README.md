@@ -121,10 +121,13 @@ Or use the AI generator: expand **✦ Generate icon** in the create form and des
 
 ## VPS Deployment
 
-Deployed automatically via GitHub Actions on push to `main`. The workflow:
-1. Builds `backend` and `frontend` Docker images and pushes to GitHub Container Registry (ghcr.io)
-2. SSHes into the VPS, pulls the new images, restarts the containers
-3. On startup, the backend container runs `alembic upgrade head` automatically
+The **Label System CI/CD** workflow runs web and Android unit tests in parallel.
+Pull requests to `main` run tests only. Pushes to `main` affecting application,
+asset, or deployment files build both web images and a signed Android APK after
+both test jobs pass; documentation-only pushes do not run a build. Once all
+builds pass, the workflow promotes the images in GitHub Container Registry,
+restarts the containers on the VPS, and publishes the APK. The backend runs
+`alembic upgrade head` on startup.
 
 **On VPS** (`.env`):
 ```
@@ -141,10 +144,10 @@ PRINTER_BLE_ADDRESS=XX:XX:XX:XX:XX:XX   # filled in automatically on first start
 
 ## Android releases and updates
 
-The **Android APK** workflow builds and publishes a signed APK to the VPS on
-every push to `main` or `v*` tag. Its GitHub Actions run number is the APK
-`versionCode`; a rerun of the same workflow run keeps the same version.
-Download the APK from **Download APK** in the web app.
+The same workflow builds and publishes only the Android APK for `v*` tags
+after both test jobs pass. Its GitHub Actions run number is the APK
+`versionCode`; a rerun of the same workflow keeps the same version. Download
+the APK from **Download APK** in the web app.
 
 The workflow requires GitHub Actions secrets `ANDROID_KEYSTORE_B64` (the
 Base64-encoded PKCS#12 file) and `ANDROID_KEYSTORE_PASSWORD`. The key alias is
@@ -162,6 +165,9 @@ products stored on the server.
 ## Running Tests
 
 ```bash
+# Frontend
+cd frontend && npm test
+
 # Backend
 cd backend && python -m pytest tests/ -v
 
