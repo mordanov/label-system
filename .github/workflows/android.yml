@@ -135,7 +135,7 @@ jobs:
           gradle -p android :app:assembleRelease
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK_PATH"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK_PATH" |
-            grep -F "package: name='com.labelapp' versionCode='$VERSION_CODE'"
+            grep -F "package: name='ru.miveralta.labelapp' versionCode='$VERSION_CODE'"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
